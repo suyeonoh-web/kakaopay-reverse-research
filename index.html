@@ -528,6 +528,55 @@
     color: var(--kakao-yellow); font-weight: 800;
   }
 
+  /* Deletable elements (hover ✕ to delete) */
+  [data-deletable] { position: relative; }
+  .delete-btn {
+    position: absolute; top: 12px; right: 12px;
+    width: 26px; height: 26px;
+    border-radius: 50%; border: 1px solid transparent;
+    background: rgba(192, 58, 42, 0.08);
+    color: #C03A2A;
+    font-size: 11px; font-weight: 800;
+    cursor: pointer; opacity: 0;
+    transition: opacity .15s, background .15s, color .15s;
+    display: flex; align-items: center; justify-content: center;
+    font-family: inherit; z-index: 20;
+  }
+  section[data-deletable] > .delete-btn { top: -4px; right: -4px; background: rgba(192, 58, 42, 0.15); }
+  [data-deletable]:hover > .delete-btn { opacity: 0.65; }
+  .delete-btn:hover { opacity: 1 !important; background: #C03A2A; color: #fff; }
+  li[data-deletable] { padding-right: 24px !important; }
+  li .item-delete {
+    position: absolute; right: 0; top: 4px;
+    width: 18px; height: 18px;
+    border-radius: 50%; border: none; background: transparent;
+    color: #B0B0B0; font-size: 10px; font-weight: 700;
+    cursor: pointer; opacity: 0;
+    transition: all .15s;
+    display: flex; align-items: center; justify-content: center;
+    font-family: inherit; z-index: 5;
+  }
+  li:hover > .item-delete { opacity: 1; }
+  li .item-delete:hover { color: #fff; background: #C03A2A; }
+
+  /* Connection mode indicator */
+  .toolbar .save-status .mode {
+    display: inline-block;
+    font-size: 10.5px;
+    padding: 2px 8px;
+    border-radius: 9px;
+    margin-left: 8px;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+  }
+  .toolbar .save-status .mode.local { background: #F0EFE8; color: #707070; }
+  .toolbar .save-status .mode.firebase { background: #E6F4EC; color: #2E9E5B; }
+  .toolbar .save-status .mode.error { background: #FFEEEE; color: #C03A2A; }
+
+  @media print {
+    .delete-btn, .item-delete { display: none !important; }
+  }
+
   @media print {
     aside.sidebar, .toolbar, .edit-hint { display: none; }
     .layout { grid-template-columns: 1fr; }
@@ -598,14 +647,18 @@
     <div class="toolbar">
       <div class="save-status">
         <span class="dot" id="saveDot"></span>
-        <span id="saveText">모든 내용은 자동 저장돼요</span>
+        <span id="saveText">연결 확인 중…</span>
+        <span class="mode local" id="modeBadge">로컬</span>
       </div>
+      <button onclick="exportState()" title="현재 내용을 JSON 파일로 백업">💾 내보내기</button>
+      <button onclick="importState()" title="JSON 파일에서 내용 복원">📥 가져오기</button>
       <button onclick="window.print()">🖨️ 인쇄 / PDF</button>
+      <button onclick="restoreAllDeleted()" title="삭제한 영역 모두 복원">↶ 삭제 복원</button>
       <button class="danger" onclick="resetAll()">↺ 초기화</button>
     </div>
 
     <div class="edit-hint">
-      ✏️ <strong>모든 글자는 클릭해서 바로 수정할 수 있어요.</strong> 팀원 이름·진행 상태·마감일·메모도 입력 가능하고, 변경 즉시 자동 저장됩니다. (브라우저에 저장되며 같은 브라우저에서만 보입니다.)
+      ✏️ <strong>모든 글자는 클릭해서 바로 수정할 수 있고, 영역 위에 마우스를 올리면 ✕ 버튼이 나타나 자유롭게 삭제할 수 있어요.</strong> Firebase가 설정되면 팀원과 <strong>실시간 동기화</strong>되고, 설정 전에는 본인 브라우저에만 저장됩니다.
     </div>
 
     <div class="hero">
@@ -1592,9 +1645,312 @@
   </main>
 </div>
 
-<script>
-  const STORAGE_KEY = 'kakao-pay-research-v1';
+<script type="module">
+  // ============== Firebase 설정 ==============
+  // firebase.google.com → 프로젝트 생성 → 웹앱 추가 → config 복사해서 아래 값들에 붙여넣으세요.
+  // 채워지지 않은 동안에는 본인 브라우저에만 저장됩니다 (로컬 모드).
+  const firebaseConfig = {
+    apiKey: "REPLACE_WITH_YOUR_API_KEY",
+    authDomain: "REPLACE.firebaseapp.com",
+    databaseURL: "https://REPLACE-default-rtdb.firebaseio.com",
+    projectId: "REPLACE",
+    storageBucket: "REPLACE.appspot.com",
+    messagingSenderId: "REPLACE",
+    appId: "REPLACE"
+  };
+  // ===========================================
 
+  const LOCAL_KEY = 'kakao-pay-research-v2';
+
+  /* ---------- Deletable IDs ---------- */
+  function assignDeletableIds() {
+    document.querySelectorAll('section[id]').forEach(s => {
+      if (!s.dataset.deletable) s.dataset.deletable = 'sec-' + s.id;
+      const sid = s.id;
+      let ci = 0;
+      s.querySelectorAll('.team-card, .research-card, .source-card, .step-card, .axis-card, .topic-row, .final-q-item, .purpose-box, .core-questions, .team-callout').forEach(c => {
+        if (!c.dataset.deletable) c.dataset.deletable = 'card-' + sid + '-' + (++ci);
+      });
+      let li = 0;
+      s.querySelectorAll('ul li, ol li').forEach(l => {
+        if (!l.dataset.deletable) {
+          l.dataset.deletable = l.dataset.key ? 'li-' + l.dataset.key : 'li-' + sid + '-' + (++li);
+        }
+      });
+    });
+  }
+  assignDeletableIds();
+
+  /* ---------- Delete buttons ---------- */
+  function addDeleteButtons() {
+    document.querySelectorAll('[data-deletable]').forEach(el => {
+      if (el.tagName === 'LI') return;
+      if (el.querySelector(':scope > .delete-btn')) return;
+      const btn = document.createElement('button');
+      btn.className = 'delete-btn';
+      btn.setAttribute('contenteditable', 'false');
+      btn.type = 'button';
+      btn.textContent = '✕';
+      btn.title = '이 영역 삭제';
+      el.appendChild(btn);
+    });
+    document.querySelectorAll('li[data-deletable]').forEach(li => {
+      if (li.querySelector(':scope > .item-delete')) return;
+      const btn = document.createElement('button');
+      btn.className = 'item-delete';
+      btn.setAttribute('contenteditable', 'false');
+      btn.type = 'button';
+      btn.textContent = '✕';
+      btn.title = '항목 삭제';
+      li.appendChild(btn);
+    });
+  }
+
+  document.addEventListener('click', (e) => {
+    const t = e.target;
+    if (t.classList.contains('delete-btn')) {
+      e.stopPropagation(); e.preventDefault();
+      const parent = t.closest('[data-deletable]');
+      if (!parent || parent.tagName === 'LI') return;
+      if (!confirm('이 영역을 삭제할까요? 「삭제 복원」으로 되돌릴 수 있어요.')) return;
+      addDeletion(parent.dataset.deletable);
+      parent.style.display = 'none';
+      saveAll();
+    } else if (t.classList.contains('item-delete')) {
+      e.stopPropagation(); e.preventDefault();
+      const li = t.closest('li[data-deletable]');
+      if (!li) return;
+      addDeletion(li.dataset.deletable);
+      li.style.display = 'none';
+      saveAll();
+    }
+  });
+
+  /* ---------- State ---------- */
+  let deletions = [];
+  function addDeletion(id) { if (!deletions.includes(id)) deletions.push(id); }
+  function setDeletions(arr) { deletions = Array.isArray(arr) ? [...arr] : []; }
+
+  function collectState() {
+    const edits = {};
+    document.querySelectorAll('[contenteditable="true"][data-key]').forEach(el => {
+      const clone = el.cloneNode(true);
+      clone.querySelectorAll('.delete-btn, .item-delete').forEach(b => b.remove());
+      edits[el.dataset.key] = clone.innerHTML;
+    });
+    document.querySelectorAll('input[data-key], textarea[data-key], select[data-key]').forEach(el => {
+      edits[el.dataset.key] = el.value;
+    });
+    return { edits, deletions: [...deletions], updatedAt: Date.now() };
+  }
+
+  let isApplying = false;
+  function applyState(state) {
+    if (!state) return;
+    isApplying = true;
+    try {
+      const edits = state.edits || {};
+      document.querySelectorAll('[contenteditable="true"][data-key]').forEach(el => {
+        const v = edits[el.dataset.key];
+        if (v === undefined || document.activeElement === el) return;
+        if (el.innerHTML !== v) el.innerHTML = v;
+      });
+      document.querySelectorAll('input[data-key], textarea[data-key], select[data-key]').forEach(el => {
+        const v = edits[el.dataset.key];
+        if (v === undefined || document.activeElement === el) return;
+        if (el.value !== v) el.value = v;
+      });
+      setDeletions(state.deletions || []);
+      document.querySelectorAll('[data-deletable]').forEach(el => { el.style.display = ''; });
+      deletions.forEach(id => {
+        const el = document.querySelector(`[data-deletable="${id}"]`);
+        if (el) el.style.display = 'none';
+      });
+      addDeleteButtons();
+      updateStatusColors();
+      updateProgress();
+    } finally {
+      isApplying = false;
+    }
+  }
+
+  /* ---------- Save / Load ---------- */
+  let saveTimer = null;
+  let storageMode = 'local';
+  let dbRef = null;
+  let fbSet = null;
+
+  function setMode(mode, statusText) {
+    storageMode = mode;
+    const text = document.getElementById('saveText');
+    const badge = document.getElementById('modeBadge');
+    if (text && statusText) text.textContent = statusText;
+    if (badge) {
+      badge.className = 'mode ' + mode;
+      badge.textContent = mode === 'firebase' ? '실시간 공유' : (mode === 'error' ? '연결 오류' : '로컬 저장');
+    }
+  }
+
+  function showSaved() {
+    const text = document.getElementById('saveText');
+    if (!text) return;
+    const time = new Date().toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' });
+    const prefix = storageMode === 'firebase' ? '🟢 공유됨' : '💾 저장됨';
+    text.textContent = `${prefix} · ${time}`;
+    clearTimeout(showSaved._t);
+    showSaved._t = setTimeout(() => {
+      text.textContent = storageMode === 'firebase' ? '팀원과 실시간 공유 중' : '본인 브라우저에 저장 중';
+    }, 2500);
+  }
+
+  function saveLocal() {
+    try {
+      const state = collectState();
+      localStorage.setItem(LOCAL_KEY, JSON.stringify(state));
+      showSaved();
+    } catch (e) { console.error(e); }
+  }
+
+  async function saveFirebase() {
+    if (!dbRef || !fbSet) return saveLocal();
+    try {
+      const state = collectState();
+      await fbSet(dbRef, state);
+      showSaved();
+    } catch (e) {
+      console.error('Firebase save failed:', e);
+      saveLocal();
+    }
+  }
+
+  function saveAll() {
+    if (isApplying) return;
+    if (storageMode === 'firebase') saveFirebase();
+    else saveLocal();
+  }
+
+  function debouncedSave() {
+    if (isApplying) return;
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(saveAll, 400);
+  }
+
+  function loadLocal() {
+    try {
+      const raw = localStorage.getItem(LOCAL_KEY);
+      if (!raw) return;
+      applyState(JSON.parse(raw));
+    } catch (e) { console.warn(e); }
+  }
+
+  /* ---------- Firebase init ---------- */
+  async function setupFirebase() {
+    if (!firebaseConfig || !firebaseConfig.apiKey || firebaseConfig.apiKey.startsWith('REPLACE_')) {
+      setMode('local', 'Firebase 미설정 · 본인 브라우저에만 저장됨');
+      loadLocal();
+      return;
+    }
+    try {
+      const appMod = await import("https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js");
+      const dbMod = await import("https://www.gstatic.com/firebasejs/10.7.1/firebase-database.js");
+      const authMod = await import("https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js");
+
+      const app = appMod.initializeApp(firebaseConfig);
+      const db = dbMod.getDatabase(app);
+      const auth = authMod.getAuth(app);
+
+      await authMod.signInAnonymously(auth);
+
+      dbRef = dbMod.ref(db, 'shared-research-state');
+      fbSet = dbMod.set;
+
+      setMode('firebase', '팀원과 실시간 공유 중');
+
+      dbMod.onValue(dbRef, (snapshot) => {
+        const data = snapshot.val();
+        if (data) applyState(data);
+      });
+    } catch (e) {
+      console.error('Firebase init failed:', e);
+      setMode('error', '⚠️ Firebase 연결 실패 · 로컬 저장으로 작동');
+      loadLocal();
+    }
+  }
+
+  /* ---------- Reset / Restore / Export / Import (전역) ---------- */
+  window.resetAll = function() {
+    if (!confirm('모든 입력 내용이 사라지고 초기 상태로 돌아가요. 정말 초기화할까요?')) return;
+    if (storageMode === 'firebase' && dbRef && fbSet) {
+      fbSet(dbRef, null).finally(() => location.reload());
+    } else {
+      localStorage.removeItem(LOCAL_KEY);
+      location.reload();
+    }
+  };
+
+  window.restoreAllDeleted = function() {
+    if (!confirm('삭제한 모든 영역을 다시 표시할까요?')) return;
+    setDeletions([]);
+    document.querySelectorAll('[data-deletable]').forEach(el => { el.style.display = ''; });
+    saveAll();
+  };
+
+  window.exportState = function() {
+    const state = collectState();
+    const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    const stamp = new Date().toISOString().slice(0,16).replace(/[T:]/g, '-');
+    a.href = url;
+    a.download = `kakaopay-research-${stamp}.json`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
+
+  window.importState = function() {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = 'application/json,.json';
+    input.onchange = (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = (evt) => {
+        try {
+          const state = JSON.parse(evt.target.result);
+          if (!confirm('현재 내용이 가져온 파일로 교체돼요. 계속할까요?')) return;
+          applyState(state);
+          saveAll();
+        } catch (err) {
+          alert('파일을 읽을 수 없어요: ' + err.message);
+        }
+      };
+      reader.readAsText(file);
+    };
+    input.click();
+  };
+
+  /* ---------- Progress / Status colors ---------- */
+  function updateProgress() {
+    let done = 0;
+    document.querySelectorAll('.status-select').forEach(sel => {
+      if (sel.value === 'done') done++;
+    });
+    const elDone = document.getElementById('doneCount');
+    const elBar = document.getElementById('progressBar');
+    if (elDone) elDone.textContent = done;
+    if (elBar) elBar.style.width = (done / 6 * 100) + '%';
+  }
+  function updateStatusColors() {
+    document.querySelectorAll('.status-select').forEach(sel => {
+      sel.classList.remove('wait', 'progress', 'done');
+      sel.classList.add(sel.value || 'wait');
+    });
+  }
+
+  /* ---------- Wire up ---------- */
   document.querySelectorAll('nav a[href^="#"]').forEach(link => {
     link.addEventListener('click', e => {
       e.preventDefault();
@@ -1603,68 +1959,6 @@
     });
   });
 
-  let saveTimer = null;
-  function saveAll() {
-    const data = {};
-    document.querySelectorAll('[contenteditable="true"][data-key]').forEach(el => {
-      data[el.dataset.key] = el.innerHTML;
-    });
-    document.querySelectorAll('input[data-key], textarea[data-key], select[data-key]').forEach(el => {
-      data[el.dataset.key] = el.value;
-    });
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
-    showSaved();
-    updateProgress();
-    updateStatusColors();
-  }
-  function debouncedSave() {
-    clearTimeout(saveTimer);
-    saveTimer = setTimeout(saveAll, 350);
-  }
-  function loadAll() {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return;
-    try {
-      const data = JSON.parse(raw);
-      document.querySelectorAll('[contenteditable="true"][data-key]').forEach(el => {
-        if (data[el.dataset.key] !== undefined) el.innerHTML = data[el.dataset.key];
-      });
-      document.querySelectorAll('input[data-key], textarea[data-key], select[data-key]').forEach(el => {
-        if (data[el.dataset.key] !== undefined) el.value = data[el.dataset.key];
-      });
-    } catch (e) {
-      console.warn('저장된 데이터를 불러올 수 없어요.', e);
-    }
-  }
-  function showSaved() {
-    const text = document.getElementById('saveText');
-    const dot = document.getElementById('saveDot');
-    text.textContent = '저장됨 · ' + new Date().toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' });
-    dot.style.background = 'var(--status-done)';
-    clearTimeout(showSaved._t);
-    showSaved._t = setTimeout(() => {
-      text.textContent = '모든 내용은 자동 저장돼요';
-    }, 2500);
-  }
-  function updateProgress() {
-    let done = 0;
-    document.querySelectorAll('.status-select').forEach(sel => {
-      if (sel.value === 'done') done++;
-    });
-    document.getElementById('doneCount').textContent = done;
-    document.getElementById('progressBar').style.width = (done / 6 * 100) + '%';
-  }
-  function updateStatusColors() {
-    document.querySelectorAll('.status-select').forEach(sel => {
-      sel.classList.remove('wait', 'progress', 'done');
-      sel.classList.add(sel.value || 'wait');
-    });
-  }
-  function resetAll() {
-    if (!confirm('모든 입력 내용이 사라지고 초기 상태로 돌아가요. 정말 초기화할까요?')) return;
-    localStorage.removeItem(STORAGE_KEY);
-    location.reload();
-  }
   document.querySelectorAll('[contenteditable="true"]').forEach(el => {
     el.addEventListener('input', debouncedSave);
     el.addEventListener('blur', saveAll);
@@ -1674,10 +1968,14 @@
     el.addEventListener('change', saveAll);
   });
   document.querySelectorAll('select[data-key]').forEach(el => {
-    el.addEventListener('change', () => { saveAll(); });
+    el.addEventListener('change', saveAll);
   });
-  window.addEventListener('beforeunload', saveAll);
-  loadAll();
+  window.addEventListener('beforeunload', () => {
+    if (storageMode === 'local') saveLocal();
+  });
+
+  addDeleteButtons();
+  setupFirebase();
   updateStatusColors();
   updateProgress();
 </script>
