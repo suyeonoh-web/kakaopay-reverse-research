@@ -658,7 +658,7 @@
     </div>
 
     <div class="edit-hint">
-      ✏️ <strong>모든 글자는 클릭해서 바로 수정할 수 있고, 영역 위에 마우스를 올리면 ✕ 버튼이 나타나 자유롭게 삭제할 수 있어요.</strong> Firebase가 설정되면 팀원과 <strong>실시간 동기화</strong>되고, 설정 전에는 본인 브라우저에만 저장됩니다.
+      ✏️ <strong>모든 글자는 클릭해서 바로 수정할 수 있고, 영역 위에 마우스를 올리면 ✕ 버튼이 나타나 자유롭게 삭제할 수 있어요.</strong> 모든 변경 사항은 <strong>Google Apps Script + Sheet</strong>에 자동 저장되어 팀원과 실시간으로 동기화됩니다 (5초 간격 확인).
     </div>
 
     <div class="hero">
@@ -1645,22 +1645,17 @@
   </main>
 </div>
 
-<script type="module">
-  // ============== Firebase 설정 ==============
-  // firebase.google.com → 프로젝트 생성 → 웹앱 추가 → config 복사해서 아래 값들에 붙여넣으세요.
-  // 채워지지 않은 동안에는 본인 브라우저에만 저장됩니다 (로컬 모드).
-  const firebaseConfig = {
-    apiKey: "REPLACE_WITH_YOUR_API_KEY",
-    authDomain: "REPLACE.firebaseapp.com",
-    databaseURL: "https://REPLACE-default-rtdb.firebaseio.com",
-    projectId: "REPLACE",
-    storageBucket: "REPLACE.appspot.com",
-    messagingSenderId: "REPLACE",
-    appId: "REPLACE"
-  };
-  // ===========================================
+<script>
+  // ============== GAS Sync ==============
+  // Google Apps Script Web App endpoint (배포된 URL)
+  const GAS_URL = 'https://script.google.com/macros/s/AKfycbwtu8c5vwhsJd0vnDVcOxGDIqehm6SR4T3pntinmC4VpEjGsrckX2jJ7e3sfMT8eZI/exec';
+  const LOCAL_KEY = 'kakao-pay-research-v3';
+  const POLL_INTERVAL = 5000;
 
-  const LOCAL_KEY = 'kakao-pay-research-v2';
+  let lastUpdatedAt = 0;
+  let lastFetchedJSON = '';
+  let isApplying = false;
+  let storageMode = 'gas';
 
   /* ---------- Deletable IDs ---------- */
   function assignDeletableIds() {
@@ -1744,7 +1739,6 @@
     return { edits, deletions: [...deletions], updatedAt: Date.now() };
   }
 
-  let isApplying = false;
   function applyState(state) {
     if (!state) return;
     isApplying = true;
@@ -1763,7 +1757,7 @@
       setDeletions(state.deletions || []);
       document.querySelectorAll('[data-deletable]').forEach(el => { el.style.display = ''; });
       deletions.forEach(id => {
-        const el = document.querySelector(`[data-deletable="${id}"]`);
+        const el = document.querySelector('[data-deletable="' + id + '"]');
         if (el) el.style.display = 'none';
       });
       addDeleteButtons();
@@ -1776,9 +1770,6 @@
 
   /* ---------- Save / Load ---------- */
   let saveTimer = null;
-  let storageMode = 'local';
-  let dbRef = null;
-  let fbSet = null;
 
   function setMode(mode, statusText) {
     storageMode = mode;
@@ -1786,8 +1777,8 @@
     const badge = document.getElementById('modeBadge');
     if (text && statusText) text.textContent = statusText;
     if (badge) {
-      badge.className = 'mode ' + mode;
-      badge.textContent = mode === 'firebase' ? '실시간 공유' : (mode === 'error' ? '연결 오류' : '로컬 저장');
+      badge.className = 'mode ' + (mode === 'gas' ? 'firebase' : mode);
+      badge.textContent = mode === 'gas' ? '실시간 공유' : (mode === 'error' ? '연결 오류' : '로컬 저장');
     }
   }
 
@@ -1795,11 +1786,11 @@
     const text = document.getElementById('saveText');
     if (!text) return;
     const time = new Date().toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' });
-    const prefix = storageMode === 'firebase' ? '🟢 공유됨' : '💾 저장됨';
-    text.textContent = `${prefix} · ${time}`;
+    const prefix = storageMode === 'gas' ? '🟢 공유됨' : '💾 저장됨';
+    text.textContent = prefix + ' · ' + time;
     clearTimeout(showSaved._t);
     showSaved._t = setTimeout(() => {
-      text.textContent = storageMode === 'firebase' ? '팀원과 실시간 공유 중' : '본인 브라우저에 저장 중';
+      text.textContent = storageMode === 'gas' ? '팀원과 실시간 공유 중' : '본인 브라우저에 저장 중';
     }, 2500);
   }
 
@@ -1811,28 +1802,55 @@
     } catch (e) { console.error(e); }
   }
 
-  async function saveFirebase() {
-    if (!dbRef || !fbSet) return saveLocal();
+  async function saveToGAS() {
     try {
       const state = collectState();
-      await fbSet(dbRef, state);
+      const body = JSON.stringify(state);
+      lastFetchedJSON = body;
+      lastUpdatedAt = state.updatedAt;
+      localStorage.setItem(LOCAL_KEY, body);
+      await fetch(GAS_URL, {
+        method: 'POST',
+        mode: 'no-cors',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: body
+      });
       showSaved();
     } catch (e) {
-      console.error('Firebase save failed:', e);
+      console.error('GAS save failed:', e);
       saveLocal();
     }
   }
 
   function saveAll() {
     if (isApplying) return;
-    if (storageMode === 'firebase') saveFirebase();
+    if (storageMode === 'gas') saveToGAS();
     else saveLocal();
   }
 
   function debouncedSave() {
     if (isApplying) return;
     clearTimeout(saveTimer);
-    saveTimer = setTimeout(saveAll, 400);
+    saveTimer = setTimeout(saveAll, 600);
+  }
+
+  async function fetchFromGAS() {
+    try {
+      const res = await fetch(GAS_URL + '?t=' + Date.now(), { method: 'GET', cache: 'no-store' });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const text = await res.text();
+      if (!text || text === lastFetchedJSON) return;
+      let state;
+      try { state = JSON.parse(text); } catch { return; }
+      if (!state || !state.updatedAt) return;
+      if (state.updatedAt > lastUpdatedAt) {
+        lastFetchedJSON = text;
+        lastUpdatedAt = state.updatedAt;
+        applyState(state);
+      }
+    } catch (e) {
+      console.warn('GAS poll failed:', e);
+    }
   }
 
   function loadLocal() {
@@ -1843,45 +1861,31 @@
     } catch (e) { console.warn(e); }
   }
 
-  /* ---------- Firebase init ---------- */
-  async function setupFirebase() {
-    if (!firebaseConfig || !firebaseConfig.apiKey || firebaseConfig.apiKey.startsWith('REPLACE_')) {
-      setMode('local', 'Firebase 미설정 · 본인 브라우저에만 저장됨');
+  async function initGAS() {
+    if (!GAS_URL || GAS_URL.indexOf('REPLACE') >= 0) {
+      setMode('local', 'GAS 미설정 · 본인 브라우저에만 저장됨');
       loadLocal();
       return;
     }
-    try {
-      const appMod = await import("https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js");
-      const dbMod = await import("https://www.gstatic.com/firebasejs/10.7.1/firebase-database.js");
-      const authMod = await import("https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js");
-
-      const app = appMod.initializeApp(firebaseConfig);
-      const db = dbMod.getDatabase(app);
-      const auth = authMod.getAuth(app);
-
-      await authMod.signInAnonymously(auth);
-
-      dbRef = dbMod.ref(db, 'shared-research-state');
-      fbSet = dbMod.set;
-
-      setMode('firebase', '팀원과 실시간 공유 중');
-
-      dbMod.onValue(dbRef, (snapshot) => {
-        const data = snapshot.val();
-        if (data) applyState(data);
-      });
-    } catch (e) {
-      console.error('Firebase init failed:', e);
-      setMode('error', '⚠️ Firebase 연결 실패 · 로컬 저장으로 작동');
-      loadLocal();
-    }
+    setMode('gas', '팀원과 실시간 공유 중');
+    await fetchFromGAS();
+    setInterval(fetchFromGAS, POLL_INTERVAL);
   }
 
-  /* ---------- Reset / Restore / Export / Import (전역) ---------- */
+  /* ---------- Reset / Restore / Export / Import ---------- */
   window.resetAll = function() {
     if (!confirm('모든 입력 내용이 사라지고 초기 상태로 돌아가요. 정말 초기화할까요?')) return;
-    if (storageMode === 'firebase' && dbRef && fbSet) {
-      fbSet(dbRef, null).finally(() => location.reload());
+    if (storageMode === 'gas') {
+      const emptyState = { edits: {}, deletions: [], updatedAt: Date.now() };
+      fetch(GAS_URL, {
+        method: 'POST',
+        mode: 'no-cors',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify(emptyState)
+      }).finally(() => {
+        localStorage.removeItem(LOCAL_KEY);
+        location.reload();
+      });
     } else {
       localStorage.removeItem(LOCAL_KEY);
       location.reload();
@@ -1902,7 +1906,7 @@
     const a = document.createElement('a');
     const stamp = new Date().toISOString().slice(0,16).replace(/[T:]/g, '-');
     a.href = url;
-    a.download = `kakaopay-research-${stamp}.json`;
+    a.download = 'kakaopay-research-' + stamp + '.json';
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
@@ -1921,6 +1925,7 @@
         try {
           const state = JSON.parse(evt.target.result);
           if (!confirm('현재 내용이 가져온 파일로 교체돼요. 계속할까요?')) return;
+          state.updatedAt = Date.now();
           applyState(state);
           saveAll();
         } catch (err) {
@@ -1970,12 +1975,9 @@
   document.querySelectorAll('select[data-key]').forEach(el => {
     el.addEventListener('change', saveAll);
   });
-  window.addEventListener('beforeunload', () => {
-    if (storageMode === 'local') saveLocal();
-  });
 
   addDeleteButtons();
-  setupFirebase();
+  initGAS();
   updateStatusColors();
   updateProgress();
 </script>
